@@ -1,25 +1,62 @@
 from flask import Flask, request, jsonify
+from datetime import datetime, timezone, timedelta
 
 app = Flask(__name__)
 
-ultimo_dado = {"status": "aguardando_notebook", "baterias": []}
+# Guarda o estado atual e o histórico recente (últimos 60 pontos por bateria) no servidor
+estado_servidor = {
+    "status": "aguardando_notebook",
+    "baterias": [],
+    "historico": {}
+}
+
+# Fuso horário de Brasília/MS (-4h ou -3h, ajustado para horário local)
+FUSO_BR = timezone(timedelta(hours=-4))
 
 @app.route('/atualizar', methods=['POST'])
 def atualizar():
-    global ultimo_dado
+    global estado_servidor
     dados = request.get_json(silent=True)
     if dados:
         if "baterias" not in dados and "soc" in dados:
             dados["id"] = 1
-            ultimo_dado = {"status": dados.get("status", "ok"), "baterias": [dados]}
+            lista_bats = [dados]
+            status_atual = dados.get("status", "ok")
         else:
-            ultimo_dado = dados
+            lista_bats = dados.get("baterias", [])
+            status_atual = dados.get("status", "ok")
+
+        estado_servidor["status"] = status_atual
+        estado_servidor["baterias"] = lista_bats
+
+        hora_agora = datetime.now(FUSO_BR).strftime("%H:%M:%S")
+
+        if status_atual == "ok":
+            for idx, b in enumerate(lista_bats):
+                bat_id = str(b.get("id", idx + 1))
+                if bat_id not in estado_servidor["historico"]:
+                    estado_servidor["historico"][bat_id] = []
+
+                ponto = {
+                    "hora": hora_agora,
+                    "soc": b.get("soc", 0),
+                    "soh": b.get("soh", 0),
+                    "tensao": b.get("tensao", 0),
+                    "corrente": b.get("corrente", 0),
+                    "temperatura": b.get("temperatura", 0),
+                    "potencia": round(b.get("tensao", 0) * b.get("corrente", 0), 1)
+                }
+
+                estado_servidor["historico"][bat_id].append(ponto)
+                if len(estado_servidor["historico"][bat_id]) > 60:
+                    estado_servidor["historico"][bat_id].pop(0)
+
         return jsonify({"mensagem": "Recebido"}), 200
     return jsonify({"erro": "JSON invalido"}), 400
 
 @app.route('/dados')
 def dados():
-    return jsonify(ultimo_dado)
+    return jsonify(estado_servidor)
 
 @app.route('/')
 def index():
@@ -75,6 +112,7 @@ def index():
         th { color: var(--mut); }
     </style>
 </head>
+
 <body>
     <div class="top">
         <div><h1>UNIPOWER</h1><p id="subTit">Monitoramento Multi-Baterias</p></div>
@@ -148,9 +186,9 @@ def index():
             <div class="card"><div class="ct">Flags / Prot / Alm</div><div class="bn" style="font-size:1.1rem" id="flg">0 | 0/0 | 0/0</div></div>
         </div>
     </div>
-    <script>
+        <script>
         let batSel = 1, mAtual = 'tensao';
-        const store = {};
+        let dadosCache = { baterias: [], historico: {} };
 
         function aba(n, el) {
             document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -173,7 +211,7 @@ def index():
         function draw() {
             const c = document.getElementById('cvs'), ctx = c.getContext('2d'), w = c.width, h = c.height, pad = 35;
             ctx.clearRect(0, 0, w, h);
-            const hList = store[batSel] ? store[batSel].hist : [];
+            const hList = dadosCache.historico[String(batSel)] || [];
             const cfg = { tensao:{c:'#38bdf8',u:'V',d:2}, corrente:{c:'#fbbf24',u:'A',d:1}, soc:{c:'#10b981',u:'%',d:0}, temperatura:{c:'#f87171',u:'°C',d:1}, potencia:{c:'#a78bfa',u:'W',d:1} }[mAtual];
             const el = document.getElementById('cVal'); el.style.color = cfg.c;
             if (hList.length > 0) el.innerText = `${hList[hList.length-1][mAtual].toFixed(cfg.d)} ${cfg.u}`;
@@ -200,37 +238,41 @@ def index():
         }
 
         function renderBat() {
-            if (!store[batSel] || !store[batSel].atual) return;
-            const d = store[batSel].atual, ant = store[batSel].ant;
+            const b = dadosCache.baterias.find((x, i) => (x.id || i + 1) === batSel);
+            if (!b) return;
+            const hList = dadosCache.historico[String(batSel)] || [];
+            const ant = hList.length >= 2 ? hList[hList.length - 2] : undefined;
+            const pot = b.tensao * b.corrente;
+
             document.getElementById('subTit').innerText = `Exibindo Bateria ${batSel}`;
-            document.getElementById('vSoc').innerText = `${d.soc} %`;
+            document.getElementById('vSoc').innerText = `${b.soc} %`;
             const bf = document.getElementById('bf');
-            bf.style.width = `${Math.min(100, Math.max(0, d.soc))}%`;
-            bf.style.background = d.soc <= 20 ? '#ef4444' : (d.soc <= 40 ? '#f59e0b' : '#10b981');
-            document.getElementById('dSoc').innerText = fD(d.soc, ant?.soc, 1, 'p.p.');
+            bf.style.width = `${Math.min(100, Math.max(0, b.soc))}%`;
+            bf.style.background = b.soc <= 20 ? '#ef4444' : (b.soc <= 40 ? '#f59e0b' : '#10b981');
+            document.getElementById('dSoc').innerText = fD(b.soc, ant?.soc, 1, 'p.p.');
 
-            document.getElementById('vSoh').innerText = `${d.soh} %`;
-            document.getElementById('ring').style.strokeDashoffset = 276 - (276 * Math.min(100, Math.max(0, d.soh)) / 100);
-            document.getElementById('dSoh').innerText = fD(d.soh, ant?.soh, 1, 'p.p.');
+            document.getElementById('vSoh').innerText = `${b.soh} %`;
+            document.getElementById('ring').style.strokeDashoffset = 276 - (276 * Math.min(100, Math.max(0, b.soh)) / 100);
+            document.getElementById('dSoh').innerText = fD(b.soh, ant?.soh, 1, 'p.p.');
 
-            document.getElementById('vV').innerText = `${d.tensao.toFixed(2)} V`; document.getElementById('dV').innerText = fD(d.tensao, ant?.tensao, 2, 'V');
-            document.getElementById('vI').innerText = `${d.corrente.toFixed(1)} A`; document.getElementById('dI').innerText = fD(d.corrente, ant?.corrente, 1, 'A');
-            document.getElementById('vT').innerText = `${d.temperatura.toFixed(1)} °C`; document.getElementById('dT').innerText = fD(d.temperatura, ant?.temperatura, 1, '°C');
-            document.getElementById('vP').innerText = `${d.potencia.toFixed(1)} W`; document.getElementById('dP').innerText = fD(d.potencia, ant?.potencia, 1, 'W');
+            document.getElementById('vV').innerText = `${b.tensao.toFixed(2)} V`; document.getElementById('dV').innerText = fD(b.tensao, ant?.tensao, 2, 'V');
+            document.getElementById('vI').innerText = `${b.corrente.toFixed(1)} A`; document.getElementById('dI').innerText = fD(b.corrente, ant?.corrente, 1, 'A');
+            document.getElementById('vT').innerText = `${b.temperatura.toFixed(1)} °C`; document.getElementById('dT').innerText = fD(b.temperatura, ant?.temperatura, 1, '°C');
+            document.getElementById('vP').innerText = `${pot.toFixed(1)} W`; document.getElementById('dP').innerText = fD(pot, ant?.potencia, 1, 'W');
 
-            document.getElementById('limV').innerText = `${(d.limiteCargaV||0).toFixed(1)} V`;
-            document.getElementById('limCA').innerText = `${(d.limiteCargaA||0).toFixed(1)} A`;
-            document.getElementById('limDA').innerText = `${(d.limiteDescargaA||0).toFixed(1)} A`;
-            document.getElementById('flg').innerText = `${d.flags||0} | ${d.prot1||0}/${d.prot2||0} | ${d.alm1||0}/${d.alm2||0}`;
+            document.getElementById('limV').innerText = `${(b.limiteCargaV||0).toFixed(1)} V`;
+            document.getElementById('limCA').innerText = `${(b.limiteCargaA||0).toFixed(1)} A`;
+            document.getElementById('limDA').innerText = `${(b.limiteDescargaA||0).toFixed(1)} A`;
+            document.getElementById('flg').innerText = `${b.flags||0} | ${b.prot1||0}/${b.prot2||0} | ${b.alm1||0}/${b.alm2||0}`;
 
-            document.getElementById('tb').innerHTML = store[batSel].hist.slice().reverse().slice(0, 15).map(r =>
+            document.getElementById('tb').innerHTML = hList.slice().reverse().slice(0, 15).map(r =>
                 `<tr><td>${r.hora}</td><td>${r.soc}%</td><td>${r.soh}%</td><td>${r.tensao.toFixed(2)}V</td><td>${r.corrente.toFixed(1)}A</td><td>${r.potencia.toFixed(1)}W</td><td>${r.temperatura.toFixed(1)}°C</td></tr>`
             ).join('');
             draw();
         }
 
         function csv() {
-            const hList = store[batSel] ? store[batSel].hist : [];
+            const hList = dadosCache.historico[String(batSel)] || [];
             let c = "Hora,SOC,SOH,Tensao,Corrente,Potencia,Temp\n";
             hList.forEach(r => c += `${r.hora},${r.soc},${r.soh},${r.tensao},${r.corrente},${r.potencia.toFixed(1)},${r.temperatura}\n`);
             const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([c], {type:'text/csv'})); a.download = `bateria_${batSel}.csv`; a.click();
@@ -238,6 +280,7 @@ def index():
 
         setInterval(() => {
             fetch('/dados').then(r => r.json()).then(res => {
+                dadosCache = res;
                 const btn = document.getElementById('btnS'), dot = document.getElementById('dot'), txt = document.getElementById('txtL');
                 if (res.status === 'ok' && res.baterias && res.baterias.length > 0) {
                     btn.innerText = 'Conectado'; btn.className = 'pill ok'; dot.className = 'dot on'; txt.innerText = `${res.baterias.length} bateria(s)`;
@@ -245,21 +288,13 @@ def index():
 
                     res.baterias.forEach((b, idx) => {
                         const id = b.id || (idx + 1);
-                        b.potencia = b.tensao * b.corrente;
-                        b.hora = new Date().toLocaleTimeString('pt-BR');
-                        if (!store[id]) store[id] = { hist: [] };
-                        store[id].ant = store[id].atual;
-                        store[id].atual = b;
-                        store[id].hist.push(b);
-                        if (store[id].hist.length > 60) store[id].hist.shift();
-
                         const bt = document.createElement('button');
                         bt.className = 'b-btn' + (id === batSel ? ' active' : '');
                         bt.innerText = `Bateria ${id} (${b.soc}% · ${b.tensao.toFixed(1)}V)`;
                         bt.onclick = () => { batSel = id; renderBat(); };
                         box.appendChild(bt);
                     });
-                    if (!store[batSel]) batSel = res.baterias[0].id || 1;
+                    if (!res.baterias.some((x, i) => (x.id || i + 1) === batSel)) batSel = res.baterias[0].id || 1;
                     renderBat();
                 } else {
                     btn.innerText = res.status || 'Aguardando'; btn.className = 'pill err'; dot.className = 'dot'; txt.innerText = 'Sem sinal';
