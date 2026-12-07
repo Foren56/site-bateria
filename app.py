@@ -131,7 +131,6 @@ def index():
                 ctx.stroke();
             }
 
-            // Busca os dados na nuvem a cada 2 segundos
             setInterval(() => {
                 fetch('/dados')
                     .then(r => r.json())
