@@ -48,7 +48,7 @@ def atualizar():
                 }
 
                 estado_servidor["historico"][bat_id].append(ponto)
-                if len(estado_servidor["historico"][bat_id]) > 60:
+                if len(estado_servidor["historico"][bat_id]) > 900:
                     estado_servidor["historico"][bat_id].pop(0)
 
         return jsonify({"mensagem": "Recebido"}), 200
@@ -209,33 +209,100 @@ def index():
         }
 
         function draw() {
-            const c = document.getElementById('cvs'), ctx = c.getContext('2d'), w = c.width, h = c.height, pad = 35;
+            const c = document.getElementById('cvs');
+            const rect = c.getBoundingClientRect();
+            if (rect.width === 0) return;
+
+            // Ajusta resolução real da tela para letras 100% nítidas
+            const dpr = window.devicePixelRatio || 1;
+            c.width = rect.width * dpr;
+            c.height = 230 * dpr;
+            const ctx = c.getContext('2d');
+            ctx.scale(dpr, dpr);
+
+            const w = rect.width, h = 230;
+            const padL = 52, padR = 16, padT = 16, padB = 28;
             ctx.clearRect(0, 0, w, h);
+
             const hList = dadosCache.historico[String(batSel)] || [];
-            const cfg = { tensao:{c:'#38bdf8',u:'V',d:2}, corrente:{c:'#fbbf24',u:'A',d:1}, soc:{c:'#10b981',u:'%',d:0}, temperatura:{c:'#f87171',u:'°C',d:1}, potencia:{c:'#a78bfa',u:'W',d:1} }[mAtual];
-            const el = document.getElementById('cVal'); el.style.color = cfg.c;
-            if (hList.length > 0) el.innerText = `${hList[hList.length-1][mAtual].toFixed(cfg.d)} ${cfg.u}`;
+            const cfg = {
+                tensao: { c: '#38bdf8', u: 'V', d: 2 },
+                corrente: { c: '#fbbf24', u: 'A', d: 1 },
+                soc: { c: '#10b981', u: '%', d: 0 },
+                temperatura: { c: '#f87171', u: '°C', d: 1 },
+                potencia: { c: '#a78bfa', u: 'W', d: 1 }
+            }[mAtual];
+
+            const el = document.getElementById('cVal');
+            el.style.color = cfg.c;
+            if (hList.length > 0) el.innerText = `${hList[hList.length - 1][mAtual].toFixed(cfg.d)} ${cfg.u}`;
             if (hList.length < 2) return;
 
             const vals = hList.map(x => x[mAtual]);
             let min = Math.min(...vals), max = Math.max(...vals);
             if (min === max) { min -= 1; max += 1; }
-            const mg = (max - min) * 0.15; min -= mg; max += mg;
+            const mg = (max - min) * 0.15;
+            min -= mg; max += mg;
 
-            ctx.strokeStyle = '#1e293b'; ctx.fillStyle = '#64748b'; ctx.font = '11px sans-serif';
+            const plotW = w - padL - padR;
+            const plotH = h - padT - padB;
+
+            // Linhas horizontais e valores do eixo Y
+            ctx.strokeStyle = '#1e293b';
+            ctx.fillStyle = '#8b98a5';
+            ctx.font = '11px system-ui, sans-serif';
+            ctx.textAlign = 'right';
+            ctx.lineWidth = 1;
+
             for (let i = 0; i <= 4; i++) {
-                const y = pad + (i * (h - 2 * pad) / 4);
-                ctx.beginPath(); ctx.moveTo(pad + 12, y); ctx.lineTo(w - 10, y); ctx.stroke();
-                ctx.fillText((max - (i * (max - min) / 4)).toFixed(cfg.d), 4, y + 4);
+                const y = padT + (i * plotH / 4);
+                const val = max - (i * (max - min) / 4);
+                ctx.beginPath();
+                ctx.moveTo(padL, y);
+                ctx.lineTo(w - padR, y);
+                ctx.stroke();
+                ctx.fillText(val.toFixed(cfg.d), padL - 8, y + 4);
             }
-            ctx.strokeStyle = cfg.c; ctx.lineWidth = 3; ctx.beginPath();
-            const sx = (w - pad - 22) / 59;
+
+            // Janela de 30 minutos (900 pontos de 2s) com marcações a cada 5 min (150 pontos)
+            const totalSlots = Math.max(900, hList.length);
+            const sx = plotW / (totalSlots - 1);
+
+            // Linhas verticais e horários a cada 5 minutos
+            ctx.textAlign = 'center';
+            for (let i = 0; i < hList.length; i++) {
+                if (i % 150 === 0 || i === hList.length - 1) {
+                    // Evita sobrepor o último horário se estiver muito perto da marca de 5 min
+                    if (i === hList.length - 1 && (i % 150) < 45 && i > 0) continue;
+
+                    const x = padL + i * sx;
+                    ctx.strokeStyle = '#1e293b';
+                    ctx.setLineDash([4, 4]);
+                    ctx.beginPath();
+                    ctx.moveTo(x, padT);
+                    ctx.lineTo(x, h - padB);
+                    ctx.stroke();
+                    ctx.setLineDash([]);
+
+                    // Mostra HH:MM no rodapé
+                    const horaCurta = hList[i].hora.slice(0, 5);
+                    ctx.fillText(horaCurta, x, h - 8);
+                }
+            }
+
+            // Linha principal dos dados
+            ctx.strokeStyle = cfg.c;
+            ctx.lineWidth = 2.5;
+            ctx.lineJoin = 'round';
+            ctx.beginPath();
             vals.forEach((v, i) => {
-                const x = pad + 12 + i * sx, y = h - pad - ((v - min) / (max - min)) * (h - 2 * pad);
+                const x = padL + i * sx;
+                const y = h - padB - ((v - min) / (max - min)) * plotH;
                 i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
             });
             ctx.stroke();
         }
+
 
         function renderBat() {
             const b = dadosCache.baterias.find((x, i) => (x.id || i + 1) === batSel);
